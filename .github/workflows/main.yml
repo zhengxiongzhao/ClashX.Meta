@@ -2,7 +2,7 @@ name: ClashX
 
 on:
   push:
-    branches: [ meta ]
+    branches: [ feat/tsubasa ]
     tags: [ v* ]
   workflow_dispatch:
 
