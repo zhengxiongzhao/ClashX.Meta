@@ -1,0 +1,361 @@
+diff --git a/adapter/outbound/tsubasa.go b/adapter/outbound/tsubasa.go
+new file mode 100644
+index 0000000..f148ce7
+--- /dev/null
++++ b/adapter/outbound/tsubasa.go
+@@ -0,0 +1,277 @@
++package outbound
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"net"
++	"strconv"
++	"sync"
++	"time"
++
++	N "github.com/metacubex/mihomo/common/net"
++	C "github.com/metacubex/mihomo/constant"
++
++	"github.com/AFK-in-RL/tsubasa/crypto"
++	"github.com/AFK-in-RL/tsubasa/relay"
++	"github.com/AFK-in-RL/tsubasa/sizing"
++	"github.com/AFK-in-RL/tsubasa/subscribe"
++)
++
++type Tsubasa struct {
++	*Base
++	option *TsubasaOption
++	mu     sync.Mutex
++	ctx    context.Context
++	cancel context.CancelFunc
++	client *relay.Client
++	startErr error
++}
++
++type TsubasaOption struct {
++	BasicOption
++	Name       string `proxy:"name"`
++	Server     string `proxy:"server,omitempty"`
++	Port       int    `proxy:"port,omitempty"`
++	Password   string `proxy:"password,omitempty"`
++	URI        string `proxy:"uri,omitempty"`
++	UDP        bool   `proxy:"udp,omitempty"`
++	FEC        *bool  `proxy:"fec,omitempty"`
++	Obfs       *bool  `proxy:"obfs,omitempty"`
++	ObfsPrefix string `proxy:"obfs-prefix,omitempty"`
++	Look       string `proxy:"look,omitempty"`
++	LookName   string `proxy:"look-name,omitempty"`
++	Paths      int    `proxy:"paths,omitempty"`
++	Calibrate  *bool  `proxy:"calibrate,omitempty"`
++}
++
++type tsubasaNoopPacketIO struct {
++	wake chan struct{}
++}
++
++func (p *tsubasaNoopPacketIO) WakeRead() {
++	select {
++	case p.wake <- struct{}{}:
++	default:
++	}
++}
++
++func (p *tsubasaNoopPacketIO) ReadPacket() ([]byte, error) {
++	select {
++	case <-p.wake:
++		return nil, relay.ErrNoPacket
++	case <-time.After(time.Second):
++		return nil, relay.ErrNoPacket
++	}
++}
++
++func (p *tsubasaNoopPacketIO) WritePacket([]byte) error { return nil }
++func (p *tsubasaNoopPacketIO) Close() error             { return nil }
++
++type tsubasaPacketConn struct {
++	f      relay.DatagramFlow
++	raddr  net.Addr
++	closed sync.Once
++}
++
++func (c *tsubasaPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
++	b, err := c.f.ReadDatagram()
++	if err != nil {
++		return 0, nil, err
++	}
++	return copy(p, b), c.raddr, nil
++}
++
++func (c *tsubasaPacketConn) WriteTo(p []byte, _ net.Addr) (int, error) {
++	if err := c.f.SendDatagram(p); err != nil && !errors.Is(err, relay.ErrDatagramTooLarge) {
++		return 0, err
++	}
++	return len(p), nil
++}
++
++func (c *tsubasaPacketConn) Close() error {
++	var err error
++	c.closed.Do(func() { err = c.f.Close() })
++	return err
++}
++
++func (c *tsubasaPacketConn) LocalAddr() net.Addr                { return &net.UDPAddr{} }
++func (c *tsubasaPacketConn) SetDeadline(t time.Time) error      { return c.f.SetReadDeadline(t) }
++func (c *tsubasaPacketConn) SetReadDeadline(t time.Time) error  { return c.f.SetReadDeadline(t) }
++func (c *tsubasaPacketConn) SetWriteDeadline(t time.Time) error { return nil }
++
++func NewTsubasa(option TsubasaOption) (*Tsubasa, error) {
++	if option.URI != "" {
++		parsed, err := subscribe.ParseURI(option.URI)
++		if err != nil {
++			return nil, fmt.Errorf("invalid tsubasa uri: %w", err)
++		}
++		if option.Server == "" {
++			host, portStr, splitErr := net.SplitHostPort(parsed.Server)
++			if splitErr != nil {
++				return nil, fmt.Errorf("invalid tsubasa server %q: %w", parsed.Server, splitErr)
++			}
++			option.Server = host
++			if p, convErr := strconv.Atoi(portStr); convErr == nil {
++				option.Port = p
++			}
++		}
++		if option.Password == "" {
++			option.Password = parsed.Password
++		}
++		if option.Obfs == nil && parsed.Obfs {
++			obfs := true
++			option.Obfs = &obfs
++		}
++		if option.ObfsPrefix == "" && parsed.ObfsPrefix != "" {
++			option.ObfsPrefix = parsed.ObfsPrefix
++		}
++		if option.Look == "" && parsed.Look != "" {
++			option.Look = parsed.Look
++		}
++		if option.LookName == "" && parsed.SNI != "" {
++			option.LookName = parsed.SNI
++		}
++	}
++	if option.Server == "" || option.Port <= 0 {
++		return nil, errors.New("tsubasa: server and port are required")
++	}
++	if option.Password == "" {
++		return nil, errors.New("tsubasa: password is required")
++	}
++	addr := net.JoinHostPort(option.Server, strconv.Itoa(option.Port))
++	return &Tsubasa{
++		Base: NewBase(BaseOption{
++			Name:         option.Name,
++			Addr:         addr,
++			Type:         C.Tsubasa,
++			ProviderName: option.ProviderName,
++			UDP:          option.UDP,
++			Interface:    option.Interface,
++			RoutingMark:  option.RoutingMark,
++			Prefer:       option.IPVersion,
++		}),
++		option: &option,
++	}, nil
++}
++
++func (t *Tsubasa) ensureClient(ctx context.Context) (*relay.Client, error) {
++	t.mu.Lock()
++	c := t.client
++	if c == nil {
++		udpAddr, err := net.ResolveUDPAddr("udp", t.addr)
++		if err != nil {
++			t.mu.Unlock()
++			return nil, fmt.Errorf("resolve tsubasa server %s: %w", t.addr, err)
++		}
++		fecEnabled := true
++		if t.option.FEC != nil {
++			fecEnabled = *t.option.FEC
++		}
++		obfsEnabled := true
++		if t.option.Obfs != nil {
++			obfsEnabled = *t.option.Obfs
++		}
++		calibrate := true
++		if t.option.Calibrate != nil {
++			calibrate = *t.option.Calibrate
++		}
++		paths := t.option.Paths
++		if paths <= 0 {
++			paths = 1
++		}
++		obfsPrefix := t.option.ObfsPrefix
++		if obfsPrefix == "" {
++			obfsPrefix = "none"
++		}
++		cfg := relay.Config{
++			PSK:        crypto.DerivePSK(t.option.Password),
++			MaxWire:    1452,
++			Policy:     sizing.Auto,
++			Calibrate:  calibrate,
++			FEC:        relay.FECConfig{Enabled: fecEnabled, MaxGen: 16, HARQ: true},
++			Obfs:       obfsEnabled,
++			ObfsPrefix: obfsPrefix,
++			Look:       t.option.Look,
++			LookName:   t.option.LookName,
++			Reorder:    true,
++			Paths:      paths,
++		}
++		c = relay.NewPacketClient(&tsubasaNoopPacketIO{wake: make(chan struct{}, 1)}, []*net.UDPAddr{udpAddr}, cfg, 15*time.Second)
++		cctx, cancel := context.WithCancel(context.Background())
++		t.startErr = nil
++		go func() {
++			if err := c.Start(cctx); err != nil && cctx.Err() == nil {
++				t.mu.Lock()
++				t.startErr = err
++				t.mu.Unlock()
++			}
++		}()
++		t.ctx = cctx
++		t.cancel = cancel
++		t.client = c
++	}
++	t.mu.Unlock()
++
++	if c.StreamsAvailable() {
++		return c, nil
++	}
++	waitCtx, waitCancel := context.WithTimeout(ctx, 20*time.Second)
++	defer waitCancel()
++	ticker := time.NewTicker(50 * time.Millisecond)
++	defer ticker.Stop()
++	for !c.StreamsAvailable() {
++		t.mu.Lock()
++		serr := t.startErr
++		t.mu.Unlock()
++		if serr != nil {
++			return nil, fmt.Errorf("tsubasa client start failed: %w", serr)
++		}
++		select {
++		case <-waitCtx.Done():
++			return nil, fmt.Errorf("tsubasa handshake timeout to %s: %w", t.addr, waitCtx.Err())
++		case <-ticker.C:
++		}
++	}
++	return c, nil
++}
++
++func (t *Tsubasa) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {
++	c, err := t.ensureClient(ctx)
++	if err != nil {
++		return nil, err
++	}
++	conn, err := c.OpenStream(metadata.RemoteAddress())
++	if err != nil {
++		return nil, fmt.Errorf("tsubasa open stream to %s: %w", metadata.RemoteAddress(), err)
++	}
++	return NewConn(conn, t), nil
++}
++
++func (t *Tsubasa) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (C.PacketConn, error) {
++	c, err := t.ensureClient(ctx)
++	if err != nil {
++		return nil, err
++	}
++	if !c.DatagramsAvailable() {
++		return nil, errors.New("tsubasa server does not support datagrams")
++	}
++	flow, err := c.OpenUDP(metadata.RemoteAddress())
++	if err != nil {
++		return nil, fmt.Errorf("tsubasa open udp to %s: %w", metadata.RemoteAddress(), err)
++	}
++	return NewPacketConn(N.NewThreadSafePacketConn(&tsubasaPacketConn{f: flow, raddr: metadata.UDPAddr()}), t), nil
++}
++
++func (t *Tsubasa) Close() error {
++	t.mu.Lock()
++	defer t.mu.Unlock()
++	if t.cancel != nil {
++		t.cancel()
++	}
++	if t.client != nil {
++		t.client.Wait()
++		t.client = nil
++	}
++	return nil
++}
+diff --git a/adapter/outbound/tsubasa_test.go b/adapter/outbound/tsubasa_test.go
+new file mode 100644
+index 0000000..51ba0dc
+--- /dev/null
++++ b/adapter/outbound/tsubasa_test.go
+@@ -0,0 +1,33 @@
++package outbound
++
++import "testing"
++
++func TestNewTsubasa(t *testing.T) {
++	p, err := NewTsubasa(TsubasaOption{
++		Name:     "u1",
++		Server:   "192.227.221.225",
++		Port:     15300,
++		Password: "secret",
++	})
++	if err != nil {
++		t.Fatalf("NewTsubasa failed: %v", err)
++	}
++	if p.Addr() != "192.227.221.225:15300" {
++		t.Fatalf("got addr %q, want 192.227.221.225:15300", p.Addr())
++	}
++
++	pURI, err := NewTsubasa(TsubasaOption{
++		Name: "u1-uri",
++		URI:  "tsubasa://secret@192.227.221.225:15300?obfs=tls#u1",
++	})
++	if err != nil {
++		t.Fatalf("NewTsubasa with URI failed: %v", err)
++	}
++	if pURI.Addr() != "192.227.221.225:15300" || pURI.option.Password != "secret" || !*pURI.option.Obfs {
++		t.Fatalf("unexpected parsed URI option: %+v", pURI.option)
++	}
++
++	if _, err := NewTsubasa(TsubasaOption{Name: "bad"}); err == nil {
++		t.Fatal("expected error for missing server/port")
++	}
++}
+diff --git a/adapter/parser.go b/adapter/parser.go
+index 406c8d8..88f5095 100644
+--- a/adapter/parser.go
++++ b/adapter/parser.go
+@@ -167,6 +167,13 @@ func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error)
+ 			break
+ 		}
+ 		proxy, err = outbound.NewMieru(*mieruOption)
++	case "tsubasa":
++		tsubasaOption := &outbound.TsubasaOption{BasicOption: basicOption}
++		err = decoder.Decode(mapping, tsubasaOption)
++		if err != nil {
++			break
++		}
++		proxy, err = outbound.NewTsubasa(*tsubasaOption)
+ 	case "anytls":
+ 		anytlsOption := &outbound.AnyTLSOption{BasicOption: basicOption}
+ 		err = decoder.Decode(mapping, anytlsOption)
+diff --git a/constant/adapters.go b/constant/adapters.go
+index 1741b19..cdb023e 100644
+--- a/constant/adapters.go
++++ b/constant/adapters.go
+@@ -56,6 +56,7 @@ const (
+ 	ZeroTier
+ 	EasyTier
+ 	GostRelay
++	Tsubasa
+ )
+ 
+ const (
+@@ -245,6 +246,8 @@ func (at AdapterType) String() string {
+ 		return "EasyTier"
+ 	case GostRelay:
+ 		return "GostRelay"
++	case Tsubasa:
++		return "Tsubasa"
+ 	case Relay:
+ 		return "Relay"
+ 	case Selector:

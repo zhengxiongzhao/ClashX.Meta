@@ -2,12 +2,13 @@ name: ClashX
 
 on:
   push:
+    branches: [ meta ]
     tags: [ v* ]
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: xcode-27
+    runs-on: macos-15
     env:
       MIHOMO_TAG: v1.19.36
       GH_TOKEN: ${{ github.token }}
@@ -18,6 +19,10 @@ jobs:
       with:
         fetch-depth: 0
 
+    - uses: actions/setup-go@v5
+      with:
+        go-version: '1.27.3'
+
     - name: install deps
       run: |
         bash install_dependency.sh "$MIHOMO_TAG"
@@ -25,8 +30,8 @@ jobs:
 
     - name: build infos
       run: |
-        /usr/libexec/PlistBuddy -c "Set CFBundleVersion $(git rev-list --count origin/master..origin/meta)" ClashX/Info.plist
-        /usr/libexec/PlistBuddy -c "Set CFBundleShortVersionString $(git describe --tags --abbrev=0)" ClashX/Info.plist
+        /usr/libexec/PlistBuddy -c "Set CFBundleVersion $(git rev-list --count HEAD)" ClashX/Info.plist
+        /usr/libexec/PlistBuddy -c "Set CFBundleShortVersionString $(git describe --tags --abbrev=0 2>/dev/null || echo '1.0.0')" ClashX/Info.plist
         /usr/libexec/PlistBuddy -c "Add coreVersion string $MIHOMO_TAG" ClashX/Info.plist
         /usr/libexec/PlistBuddy -c "Add gitBranch string $GITHUB_REF_NAME" ClashX/Info.plist
         /usr/libexec/PlistBuddy -c "Add gitCommit string ${GITHUB_SHA::7}" ClashX/Info.plist
@@ -41,7 +46,7 @@ jobs:
 
     - name: build
       run: |
-        xcodebuild archive -project ClashX.xcodeproj -scheme ClashX\ Meta -archivePath archive/ClashX.xcarchive -showBuildTimingSummary -allowProvisioningUpdates
+        xcodebuild archive -project ClashX.xcodeproj -scheme ClashX\ Meta -archivePath archive/ClashX.xcarchive -showBuildTimingSummary CODE_SIGN_IDENTITY="-"
 
     - name: create zip
       run: ditto -c -k --sequesterRsrc --keepParent archive/ClashX.xcarchive/Products/Applications/ClashX\ Meta.app "ClashX Meta.zip"
