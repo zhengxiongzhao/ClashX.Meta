@@ -47,7 +47,7 @@ lipo -create -output com.metacubex.ClashX.ProxyConfigHelper.meta mihomo-darwin-a
 chmod +x com.metacubex.ClashX.ProxyConfigHelper.meta
 
 echo "Update meta core md5 to code"
-sed -i '' "s/WOSHIZIDONGSHENGCHENGDEA/$(md5 -q com.metacubex.ClashX.ProxyConfigHelper.meta)/g" ../ClashX/General/ClashProcess.swift
+sed -i '' -E "s/(static let metaCoreMd5 = \")(WOSHIZIDONGSHENGCHENGDEA|[0-9a-f]{32})/\1$(md5 -q com.metacubex.ClashX.ProxyConfigHelper.meta)/" ../ClashX/General/ClashProcess.swift
 grep -n "static let metaCoreMd5" ../ClashX/General/ClashProcess.swift
 
 echo "Gzip Universal core"

@@ -1,9 +1,9 @@
 diff --git a/adapter/outbound/tsubasa.go b/adapter/outbound/tsubasa.go
 new file mode 100644
-index 0000000..f148ce7
+index 00000000..fc3242ed
 --- /dev/null
 +++ b/adapter/outbound/tsubasa.go
-@@ -0,0 +1,277 @@
+@@ -0,0 +1,285 @@
 +package outbound
 +
 +import (
@@ -16,6 +16,7 @@ index 0000000..f148ce7
 +	"time"
 +
 +	N "github.com/metacubex/mihomo/common/net"
++	"github.com/metacubex/mihomo/component/dialer"
 +	C "github.com/metacubex/mihomo/constant"
 +
 +	"github.com/AFK-in-RL/tsubasa/crypto"
@@ -26,11 +27,11 @@ index 0000000..f148ce7
 +
 +type Tsubasa struct {
 +	*Base
-+	option *TsubasaOption
-+	mu     sync.Mutex
-+	ctx    context.Context
-+	cancel context.CancelFunc
-+	client *relay.Client
++	option   *TsubasaOption
++	mu       sync.Mutex
++	ctx      context.Context
++	cancel   context.CancelFunc
++	client   *relay.Client
 +	startErr error
 +}
 +
@@ -202,6 +203,8 @@ index 0000000..f148ce7
 +			LookName:   t.option.LookName,
 +			Reorder:    true,
 +			Paths:      paths,
++			// Bind the wire to the physical interface under TUN, or its own packets are routed back into the tunnel.
++			Control: dialer.ICMPControl(udpAddr.AddrPort().Addr()),
 +		}
 +		c = relay.NewPacketClient(&tsubasaNoopPacketIO{wake: make(chan struct{}, 1)}, []*net.UDPAddr{udpAddr}, cfg, 15*time.Second)
 +		cctx, cancel := context.WithCancel(context.Background())
@@ -262,6 +265,11 @@ index 0000000..f148ce7
 +	if !c.DatagramsAvailable() {
 +		return nil, errors.New("tsubasa server does not support datagrams")
 +	}
++	// Fake-ip clears DstIP before dialing; ResolveUDP fills the real one back so the
++	// reply address maps to the NAT table, otherwise UDP responses never reach the app.
++	if err := t.ResolveUDP(ctx, metadata); err != nil {
++		return nil, err
++	}
 +	flow, err := c.OpenUDP(metadata.RemoteAddress())
 +	if err != nil {
 +		return nil, fmt.Errorf("tsubasa open udp to %s: %w", metadata.RemoteAddress(), err)
@@ -283,7 +291,7 @@ index 0000000..f148ce7
 +}
 diff --git a/adapter/outbound/tsubasa_test.go b/adapter/outbound/tsubasa_test.go
 new file mode 100644
-index 0000000..51ba0dc
+index 00000000..51ba0dcd
 --- /dev/null
 +++ b/adapter/outbound/tsubasa_test.go
 @@ -0,0 +1,33 @@
@@ -321,7 +329,7 @@ index 0000000..51ba0dc
 +	}
 +}
 diff --git a/adapter/parser.go b/adapter/parser.go
-index 406c8d8..88f5095 100644
+index 406c8d83..88f50952 100644
 --- a/adapter/parser.go
 +++ b/adapter/parser.go
 @@ -167,6 +167,13 @@ func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error)
@@ -339,7 +347,7 @@ index 406c8d8..88f5095 100644
  		anytlsOption := &outbound.AnyTLSOption{BasicOption: basicOption}
  		err = decoder.Decode(mapping, anytlsOption)
 diff --git a/constant/adapters.go b/constant/adapters.go
-index 1741b19..cdb023e 100644
+index 1741b19f..cdb023ef 100644
 --- a/constant/adapters.go
 +++ b/constant/adapters.go
 @@ -56,6 +56,7 @@ const (
