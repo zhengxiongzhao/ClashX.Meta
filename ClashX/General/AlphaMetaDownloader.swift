@@ -96,7 +96,7 @@ class AlphaMetaDownloader: NSObject {
 	}
 
 	static func alphaAssets() async throws -> [ReleasesResp.Asset] {
-        let url = "https://api.github.com/repos/MetaCubeX/mihomo/releases/tags/Prerelease-Alpha"
+        let url = "https://api.github.com/repos/zhengxiongzhao/mihomo-tsubasa/releases/latest"
 		let urlRequest = URLRequest(url: .init(string: url)!,
 		                            cachePolicy: .reloadIgnoringCacheData)
 		do {
@@ -123,9 +123,9 @@ class AlphaMetaDownloader: NSObject {
                   let names = $0.name.split(separator: "-").map(String.init)
                   guard names.count > 4,
                         names[0] == "mihomo",
-		              names[1] == "darwin",
-		              names[2] == assetName,
-		              names[3] == "alpha" else { return false }
+		              names[1] == "tsubasa",
+		              names[2] == "darwin",
+		              names[3] == assetName else { return false }
 				
 			return true
 		      }) else {

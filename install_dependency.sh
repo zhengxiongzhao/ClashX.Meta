@@ -19,31 +19,39 @@ download_and_gzip_rule() {
 }
 
 mihomo_tag="${1:-${MIHOMO_TAG:-}}"
+FORK_REPO="zhengxiongzhao/mihomo-tsubasa"
+
 if [ -n "$mihomo_tag" ]; then
-    echo "Using mihomo tag: $mihomo_tag"
+    echo "Using mihomo-tsubasa tag: $mihomo_tag"
 else
-    echo "Using mihomo tag: latest"
+    echo "Using mihomo-tsubasa tag: latest"
 fi
 
-echo "Downloading mihomo..."
+echo "Downloading mihomo-tsubasa..."
 rm -rf clash.meta
 mkdir clash.meta
-git clone --depth 1 -b Meta https://github.com/MetaCubeX/mihomo.git clash.meta/src
-(
-  cd clash.meta/src
-  git apply ../../patches/mihomo-tsubasa.patch
-  go get github.com/AFK-in-RL/tsubasa@v1.310.34
-  go mod tidy
-  GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o ../mihomo-darwin-arm64 .
-  GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o ../mihomo-darwin-amd64 .
-)
 
-echo "Build complete."
+release_ref="$mihomo_tag"
+if [ -z "$release_ref" ]; then
+    release_ref=$(gh release list -R "$FORK_REPO" --exclude-pre-releases --limit 1 --json tagName -q '.[0].tagName')
+fi
+
+if [ -z "$release_ref" ]; then
+    echo "Error: failed to resolve mihomo-tsubasa release tag."
+    exit 1
+fi
+
+gh release download "$release_ref" -R "$FORK_REPO" -p "mihomo-tsubasa-darwin-arm64-${release_ref}.gz" -D clash.meta
+gh release download "$release_ref" -R "$FORK_REPO" -p "mihomo-tsubasa-darwin-amd64-${release_ref}.gz" -D clash.meta
+
+echo "Download complete."
 
 cd clash.meta
 ls
+echo "Unzip core files"
+gzip -d *.gz
 echo "Create Universal core"
-lipo -create -output com.metacubex.ClashX.ProxyConfigHelper.meta mihomo-darwin-amd64* mihomo-darwin-arm64*
+lipo -create -output com.metacubex.ClashX.ProxyConfigHelper.meta mihomo-tsubasa-darwin-amd64* mihomo-tsubasa-darwin-arm64*
 chmod +x com.metacubex.ClashX.ProxyConfigHelper.meta
 
 echo "Update meta core md5 to code"
