@@ -1,0 +1,168 @@
+name: Sync ClashX upstream
+
+on:
+  schedule:
+    - cron: '0 5 * * 5' # Friday 13:00 Asia/Shanghai
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: 'Upstream tag to merge (empty = latest release)'
+        required: false
+        default: ''
+      skip_release:
+        description: 'Sync only, do not create a release tag'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-clashx-upstream
+  cancel-in-progress: false
+
+env:
+  BRANCH: feat/tsubasa
+  UPSTREAM_REPO: MetaCubeX/ClashX.Meta
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.upstream.outputs.tag }}
+      has_update: ${{ steps.upstream.outputs.has_update }}
+      need_bootstrap: ${{ steps.upstream.outputs.need_bootstrap }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BRANCH }}
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Resolve upstream release tag
+        id: upstream
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN || secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ github.event.inputs.upstream_tag }}
+          UPSTREAM_REPO: ${{ env.UPSTREAM_REPO }}
+        run: |
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch upstream --tags --force
+
+          TAG="$INPUT_TAG"
+          if [ -z "$TAG" ]; then
+            TAG=$(gh release view --repo "$UPSTREAM_REPO" --json tagName -q .tagName)
+          fi
+          if [ -z "$TAG" ]; then
+            echo "::error::Cannot resolve upstream release tag"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Upstream release tag: $TAG"
+
+          if git merge-base --is-ancestor "$TAG" HEAD; then
+            echo "has_update=false" >> "$GITHUB_OUTPUT"
+            echo "Branch already contains $TAG"
+          else
+            echo "has_update=true" >> "$GITHUB_OUTPUT"
+            echo "Upstream has a new release: $TAG"
+          fi
+
+          git fetch origin --tags --force
+          if [ -z "$(git tag -l 'clashx-tsubasa-v*')" ]; then
+            echo "need_bootstrap=true" >> "$GITHUB_OUTPUT"
+            echo "No ClashX tsubasa release tag exists yet"
+          else
+            echo "need_bootstrap=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  sync:
+    needs: [check]
+    if: ${{ needs.check.outputs.has_update == 'true' || needs.check.outputs.need_bootstrap == 'true' }}
+    environment: upstream-sync
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check SYNC_TOKEN
+        env:
+          TOKEN: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::Missing secrets.SYNC_TOKEN. Create a PAT with repo scope and add it as a repository secret."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BRANCH }}
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN }}
+
+      - name: Configure git
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+      - name: Merge upstream release
+        id: merge
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          UPSTREAM_REPO: ${{ env.UPSTREAM_REPO }}
+        run: |
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch upstream --tags --force
+
+          if git merge-base --is-ancestor "$TAG" HEAD; then
+            echo "Already contains $TAG, skip merge"
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if git merge --no-edit "$TAG"; then
+            echo "merged=true" >> "$GITHUB_OUTPUT"
+          else
+            git merge --abort
+            echo "::error::Merge conflict while merging ${TAG}; resolve it locally and push"
+            exit 1
+          fi
+
+      - name: Push upstream merge
+        if: steps.merge.outputs.merged == 'true'
+        run: git push origin "HEAD:${BRANCH}"
+
+      - name: Tag and push release
+        if: ${{ github.event.inputs.skip_release != 'true' }}
+        env:
+          BASE_TAG: ${{ needs.check.outputs.tag }}
+          MERGED: ${{ steps.merge.outputs.merged }}
+        run: |
+          git fetch origin --tags --force
+          if [ -n "$(git tag -l 'clashx-tsubasa-v*' --points-at HEAD)" ]; then
+            echo "HEAD already has a ClashX tsubasa tag, skip tagging"
+            exit 0
+          fi
+
+          SHOULD_TAG=false
+          if [ "$MERGED" = "true" ]; then
+            SHOULD_TAG=true
+          fi
+          if [ -z "$(git tag -l 'clashx-tsubasa-v*')" ]; then
+            echo "No ClashX tsubasa release tag exists yet, create the first one"
+            SHOULD_TAG=true
+          fi
+          if [ "$SHOULD_TAG" != "true" ]; then
+            echo "No upstream update, skip tagging"
+            exit 0
+          fi
+
+          BASE="${BASE_TAG#v}"
+          i=1
+          while git rev-parse -q --verify "refs/tags/clashx-tsubasa-v${BASE}.${i}" >/dev/null; do
+            i=$((i+1))
+          done
+          NEW_TAG="clashx-tsubasa-v${BASE}.${i}"
+          git tag "$NEW_TAG"
+          git push origin "$NEW_TAG"
+          echo "Pushed tag ${NEW_TAG}; release workflow will start from it"

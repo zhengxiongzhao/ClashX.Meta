@@ -19,42 +19,43 @@ download_and_gzip_rule() {
 }
 
 mihomo_tag="${1:-${MIHOMO_TAG:-}}"
+FORK_REPO="zhengxiongzhao/mihomo-tsubasa"
+
 if [ -n "$mihomo_tag" ]; then
-    echo "Using mihomo tag: $mihomo_tag"
+    echo "Using mihomo-tsubasa tag: $mihomo_tag"
 else
-    echo "Using mihomo tag: latest"
+    echo "Using mihomo-tsubasa tag: latest"
 fi
 
-echo "Downloading mihomo..."
+echo "Downloading mihomo-tsubasa..."
 rm -rf clash.meta
 mkdir clash.meta
+
 release_ref="$mihomo_tag"
 if [ -z "$release_ref" ]; then
-    release_ref=$(gh release list -R MetaCubeX/mihomo --exclude-pre-releases --limit 1 --json tagName -q '.[0].tagName')
+    release_ref=$(gh release list -R "$FORK_REPO" --exclude-pre-releases --limit 1 --json tagName -q '.[0].tagName')
 fi
 
-asset_tag="$release_ref"
-
-if [ -z "$asset_tag" ]; then
-    echo "Error: failed to resolve mihomo release tag."
+if [ -z "$release_ref" ]; then
+    echo "Error: failed to resolve mihomo-tsubasa release tag."
     exit 1
 fi
 
-gh release download "$release_ref" -R MetaCubeX/mihomo -p "mihomo-darwin-arm64-${asset_tag}.gz" -D clash.meta
-gh release download "$release_ref" -R MetaCubeX/mihomo -p "mihomo-darwin-amd64-${asset_tag}.gz" -D clash.meta
+gh release download "$release_ref" -R "$FORK_REPO" -p "mihomo-tsubasa-darwin-arm64-${release_ref}.gz" -D clash.meta
+gh release download "$release_ref" -R "$FORK_REPO" -p "mihomo-tsubasa-darwin-amd64-${release_ref}.gz" -D clash.meta
 
 echo "Download complete."
 
-echo "Unzip core files"
 cd clash.meta
 ls
+echo "Unzip core files"
 gzip -d *.gz
 echo "Create Universal core"
-lipo -create -output com.metacubex.ClashX.ProxyConfigHelper.meta mihomo-darwin-amd64* mihomo-darwin-arm64*
+lipo -create -output com.metacubex.ClashX.ProxyConfigHelper.meta mihomo-tsubasa-darwin-amd64* mihomo-tsubasa-darwin-arm64*
 chmod +x com.metacubex.ClashX.ProxyConfigHelper.meta
 
 echo "Update meta core md5 to code"
-sed -i '' "s/WOSHIZIDONGSHENGCHENGDEA/$(md5 -q com.metacubex.ClashX.ProxyConfigHelper.meta)/g" ../ClashX/General/ClashProcess.swift
+sed -i '' -E "s/(static let metaCoreMd5 = \")(WOSHIZIDONGSHENGCHENGDEA|[0-9a-f]{32})/\1$(md5 -q com.metacubex.ClashX.ProxyConfigHelper.meta)/" ../ClashX/General/ClashProcess.swift
 grep -n "static let metaCoreMd5" ../ClashX/General/ClashProcess.swift
 
 echo "Gzip Universal core"

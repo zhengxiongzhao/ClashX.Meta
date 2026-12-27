@@ -114,6 +114,10 @@ final class ConfigOverride {
     @MainActor
     private func applyTunOverride(_ yaml: inout Node) {
         if yaml["tun"] != nil {
+            // mihomo >= 1.19 defaults to the Mips stack; the helper's route/DNS setup assumes system.
+            if yaml["tun"]!["stack"] == nil {
+                yaml["tun"]!["stack"] = "system"
+            }
             if let tunEnable = tunEnable {
                 yaml["tun"]!["enable"] = .init("\(tunEnable)")
             }

@@ -1,48 +1,82 @@
-<h1 align="center">
-  <img src="https://github.com/MetaCubeX/mihomo/raw/Meta/Meta.png" alt="Clash" width="200">
-  <br>
-  ClashX Meta
-  <br>
-</h1>
+# ClashX Meta Tsubasa
 
-A rule based proxy for Mac based on [Mihomo](https://wiki.metacubex.one/).
+A macOS menu bar proxy client based on [ClashX Meta](https://github.com/MetaCubeX/ClashX.Meta) with a [mihomo-tsubasa](https://github.com/zhengxiongzhao/mihomo-tsubasa) core bundled in, adding the `type: tsubasa` outbound protocol. **This is a client only; it provides no proxy servers and is not an official MetaCubeX release.**
 
 [中文 README](README_zh.md)
 
-## Note
-- ClashX / ClashX Pro / ClashX Meta is only a proxy tool and does not provide any proxy servers. If the server is unavailable or you have renewal-related issues, please contact your provider.
-- ClashX / ClashX Pro / ClashX Meta does not have an official website. Any site claiming to be the official one is a scam.
+## Versions & compatibility
 
-## Features
+| Item | Version |
+| --- | --- |
+| ClashX Meta upstream base | `v1.4.50` (`meta` branch of `MetaCubeX/ClashX.Meta`), this repository's branch `feat/tsubasa` |
+| Bundled core | [mihomo-tsubasa-v1.19.36.1](https://github.com/zhengxiongzhao/mihomo-tsubasa/releases/tag/mihomo-tsubasa-v1.19.36.1) (universal `x86_64` + `arm64`) |
+| Core's Mihomo upstream base | `v1.19.36` |
+| Tsubasa protocol library | [v1.312.25](https://github.com/AFK-in-RL/tsubasa/tree/v1.312.25), as pinned by mihomo-tsubasa's `go.mod` |
+| Wire protocol | [Version 2](https://github.com/AFK-in-RL/tsubasa/blob/v1.312.25/PROTOCOL.md), not compatible with Version 1 |
+| Latest release | `clashx-tsubasa-v1.4.50.1` |
 
-- Mihomo Core
-- Tun mode support
+`v1.4.50` is the ClashX Meta upstream version, not the Tsubasa or core version. See the [mihomo-tsubasa README](https://github.com/zhengxiongzhao/mihomo-tsubasa) for Tsubasa node options, server setup and troubleshooting.
+
+## Differences from upstream ClashX Meta
+
+- **Bundled tsubasa core**: `install_dependency.sh` downloads the darwin `arm64` / `amd64` core from the `zhengxiongzhao/mihomo-tsubasa` release, runs `lipo` to make a universal binary and bundles it into the app. No separate Yamabiko instance is needed.
+- **`type: tsubasa` nodes**: use them directly in existing proxy groups with domain / IP / process rules.
+- **Core update source**: the in-app core update button now downloads from the latest `mihomo-tsubasa` release instead of upstream `mihomo`'s `Prerelease-Alpha`.
+- **Releases & sync**: the upstream Sparkle update branch is not maintained. Every Friday 13:00 (Asia/Shanghai) the fork checks the latest `MetaCubeX/ClashX.Meta` release; when there is an update, it waits for approval in the Actions `upstream-sync` environment, merges into `feat/tsubasa`, then builds and publishes `clashx-tsubasa-v<upstream>.<n>`.
+- **Signing**: release builds are ad-hoc signed (`CODE_SIGN_IDENTITY="-"`) and not notarized by Apple; on first launch you may need to allow it in System Settings → Privacy & Security.
 
 ## Install
 
-You can download from the [Release](https://github.com/MetaCubeX/Clash.Meta/releases) page.
+Download the latest `clashx-tsubasa-v*` release from the [Releases](https://github.com/zhengxiongzhao/ClashX.Meta/releases) page (the zip contains `ClashX Meta.app`), unzip and move it to `Applications`.
+
+## Using Tsubasa nodes
+
+The default configuration directory is `$HOME/.config/clash.meta`, and the default configuration file is `config.yaml`. Add a `tsubasa` node to your config:
+
+```yaml
+proxies:
+  - name: TS-01
+    type: tsubasa
+    server: 203.0.113.10
+    port: 15300
+    password: 'replace-with-a-long-random-password'
+    udp: true
+
+proxy-groups:
+  - name: Proxy
+    type: select
+    proxies: [TS-01, DIRECT]
+
+rules:
+  - MATCH,Proxy
+```
+
+For `tsubasa://` share links, `max-rate` / `cc` / `hop` / `transport` and FAQ, see the [mihomo-tsubasa README](https://github.com/zhengxiongzhao/mihomo-tsubasa). TUN mode is toggled in the ClashX Meta menu; whether application UDP traffic is forwarded through a Tsubasa node is controlled by the node's `udp` option (even with `udp: false` the core still connects to the server over UDP).
 
 ## Build
 
-- Install GH
+- Install gh:
   ```
   brew install gh
   ```
-
-- Download deps
+- Download the core and dependencies (defaults to the latest mihomo-tsubasa release; a version tag can be passed):
   ```
   bash install_dependency.sh
+  # or pin a version
+  bash install_dependency.sh mihomo-tsubasa-v1.19.36.1
   ```
-
-- Build and run.
+- Open `ClashX.xcodeproj` in Xcode, or archive from the command line:
+  ```
+  xcodebuild archive -project ClashX.xcodeproj -scheme 'ClashX Meta' -archivePath archive/ClashX.xcarchive CODE_SIGN_IDENTITY="-"
+  ```
 
 ## Config
 
-The default configuration directory is `$HOME/.config/clash.meta`
+The default configuration directory is `$HOME/.config/clash.meta`.
 
 The default configuration file name is `config.yaml`. You can use your custom config name and switch config in the menu `Config` section.
 
-Checkout the [Mihomo wiki](https://wiki.metacubex.one/) for more details.
+Check out the [Mihomo wiki](https://wiki.metacubex.one/) for more details.
 
 ## Advance Config
 
@@ -87,3 +121,10 @@ Note: This is strongly discouraged, because it may prevent many important error 
 ## Global hotkeys
 - Customize hotkeys for corresponding features in the menu bar -> Config -> More Config. (Requires version v1.2.6 or later)
 - Set via AppleScript, see [Global Hotkeys](Shortcuts.md)
+
+## Credits & License
+
+This repository is based on [MetaCubeX/ClashX.Meta](https://github.com/MetaCubeX/ClashX.Meta), licensed under [AGPL-3.0](LICENSE). The bundled core comes from [zhengxiongzhao/mihomo-tsubasa](https://github.com/zhengxiongzhao/mihomo-tsubasa) (based on [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo), GPL-3.0). [Tsubasa](https://github.com/AFK-in-RL/tsubasa) is licensed under [PolyForm Noncommercial 1.0.0](https://github.com/AFK-in-RL/tsubasa/blob/v1.312.25/LICENSE) — noncommercial use only. Verify license compatibility and authorization before distributing a bundled core.
+
+- ClashX / ClashX Pro / ClashX Meta is only a proxy tool and does not provide any proxy servers.
+- This is a personal fork with no official website; any site claiming to be official is a scam.
